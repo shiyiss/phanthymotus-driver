@@ -723,18 +723,22 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.commands[-1][0], "rm_set_arm_slow_stop")
 
     def test_force_mismatch_writes_once_and_never_opens_or_descends(self):
-        original = self.call
-        def call(method, *args):
-            return [99] * args[1] if method == "rm_get_rm_plus_reg" else original(method, *args)
-        self.client.call = call
+        def mismatch(method, args):
+            if method == "rm_set_rm_plus_reg":
+                self.grip_force = 99
+
         def cancel():
             if self.now >= 1300:
                 self.on_wait = lambda: None
                 self.plugin.dispatch("cancel", {})
-        self.on_wait = cancel
+            elif len(self.register_reads) >= 6:
+                self.now += 300
+
+        self.after_command, self.on_wait = mismatch, cancel
         result = self.transfer()
         self.assertEqual(result["state"], "cancelled", result)
         self.assertGreaterEqual(self.now, 1300)
+        self.assertGreater(len(self.register_reads), 6)
         self.assertEqual([name for name, _ in self.commands], ["rm_movel", "rm_set_rm_plus_reg", "rm_set_arm_slow_stop"])
 
     def test_opening_must_arrive_before_descent(self):
