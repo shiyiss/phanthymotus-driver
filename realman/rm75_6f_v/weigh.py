@@ -70,8 +70,11 @@ def _select(objects, label):
     if len(matches) != 1:
         raise MeasurementError("target_ambiguous", "有多个同名目标，请只保留一个")
     obj = matches[0]
-    x, y = obj["position"]
-    point, = positions({"x": x, "y": y}, ("x", "y"))
+    try:
+        x, y = obj["position"]
+        point, = positions({"x": x, "y": y}, ("x", "y"))
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise MeasurementError("invalid_target_position", "视觉目标坐标须为 [-1, 1] 范围内的两个数值") from exc
     conflicts = sorted({other["name"] for other in objects if other is not obj
                         and list(other["position"]) == point})
     if conflicts:
@@ -100,8 +103,8 @@ class _Cycle:
         self.arm, self.inputs, self.station = card.arm, card.inputs, station
         self.cancel = threading.Event()
         self.done = threading.Event()
-        self.action_id = "weigh_" + uuid4().hex
-        self.completion = Completion("weigh")
+        self.action_id = f"{card.PREFIX}_{uuid4().hex}"
+        self.completion = Completion(card.PREFIX)
         self.stage = "checking"
         self.sent = self.stop_requested = False
         self.stop_error = None
@@ -235,7 +238,7 @@ class _Cycle:
         t.hold(t.reference)
         t.set_stage("move_to_pick")
         top = t.horizontal(t.targets[0])
-        top = t.cycle("pick", top, on_pick_ready=self._tare, close_wait_s=0.5)
+        top = t.cycle("pick", top, on_pick_ready=self._tare)
         self.result["pick_z_mm"] = round(float(t.base(t.pick_pose)[2]) * 1000, 2)
         loaded = self._weigh()
         t.cycle("place", top, leave_open=True)
@@ -295,6 +298,8 @@ class _Cycle:
 class WeighPlugin:
     """Expose one asynchronous weigh action and non-motion status/maintenance actions."""
 
+    PREFIX = ACTION
+
     def __init__(self, client, settings, ros2, safety, *, pick_place, inputs=None, clock=time.monotonic):
         self.client, self._clock = client, clock
         self._running = True
@@ -342,7 +347,7 @@ class WeighPlugin:
                              "on_interrupt_all": {"action": "cancel"}}
         schema["x-is-dangerous"] = True
         return tool(
-            "weigh", "actuator",
+            self.PREFIX, "actuator",
             "RM75 视觉称重。read 读取状态，prepare 可选，仅检查准备状态。"
             "weigh 会运动，每次须获本次运动授权并显式传 confirm_motion=true。"
             "自动观察拍照、去皮、夹取、称量，回到抓取位姿松爪，采样补偿后回程，称重成功后合爪。无需另调 observe。"

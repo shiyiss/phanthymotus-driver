@@ -424,7 +424,7 @@ class PickPlacePlugin:
                   "pose": list(feedback["pose"]),
                   "objects": photo.get("objects", []), "count": len(photo.get("objects", [])),
                   "objects_timestamp": photo.get("objects_timestamp"),
-                  "input_identity": photo.get("input_identity", self._inputs.identity()),
+                  "input_identity": photo["input_identity"] if "input_identity" in photo else self._inputs.identity(),
                   "synchronization": photo.get("synchronization", {})}
         # Keep one private snapshot. Public results never contain image/depth
         # buffers, and later input frames cannot mutate the stored context.

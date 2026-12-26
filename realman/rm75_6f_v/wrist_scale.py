@@ -6,7 +6,7 @@ import math
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from statistics import fmean, median
+from statistics import median
 
 G = 9.80665
 SAMPLE_INTERVAL_S = 0.1
@@ -46,7 +46,6 @@ class Reading:
     timestamp: float
     force_span_n: float
     z_span_n: float
-    force_drift_n: float
     joint_span_deg: float
     measured_at: str
     samples: int
@@ -63,12 +62,8 @@ def _window(samples, timestamp):
     center = tuple(map(median, zip(*forces)))
     spread = max(math.dist(a, b) for i, a in enumerate(forces) for b in forces[i:])
     z = [force[2] for force in forces]
-    # The wrist has sample noise. A shift between halves also catches a slow load ramp.
-    midpoint = len(forces) // 2
-    drift = math.dist(tuple(map(fmean, zip(*forces[:midpoint]))),
-                      tuple(map(fmean, zip(*forces[midpoint:]))))
     motion = max(max(axis) - min(axis) for axis in zip(*joints))
-    return Reading(center, timestamp, spread, max(z) - min(z), drift, motion,
+    return Reading(center, timestamp, spread, max(z) - min(z), motion,
                    datetime.now(timezone.utc).isoformat(), len(samples), tuple(map(median, zip(*joints))))
 
 
@@ -122,7 +117,6 @@ class WristScale:
                   "force_n": [round(v, 5) for v in reading.force],
                   "force_span_n": round(reading.force_span_n, 4),
                   "z_span_n": round(reading.z_span_n, 4),
-                  "force_drift_n": round(reading.force_drift_n, 4),
                   "joint_span_deg": round(reading.joint_span_deg, 4),
                   "measured_at": reading.measured_at, "joints_deg": list(reading.joints_deg)}
         if reading.compensated_z_n is not None:
@@ -200,6 +194,6 @@ class WristScale:
                 "mass_g": round(mass_g, 1), "mass_kg": round(mass_g / 1000, 4),
                 "tare_age_s": round(reading.timestamp - self.zero.timestamp, 2),
                 "raw_kg": round(raw_g / 1000, 4), "scale": self.scale or 1.0,
-                "calibrated": self.scale is not None, "reasons": [],
+                "calibrated": self.scale is not None,
                 "scale_source": "manual" if self.scale is not None else "default",
                 "warnings": [] if self.scale is not None else ["uncalibrated"]}

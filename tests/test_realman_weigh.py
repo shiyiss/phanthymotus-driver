@@ -61,6 +61,70 @@ class CardTests(unittest.TestCase):
     def setUp(self):
         self.card = weigh.WeighPlugin(Mock(), {}, None, {}, pick_place=Mock(), inputs=Mock())
 
+    def start_cycle(self):
+        with patch.object(weigh, "Completion") as completion:
+            cycle = weigh._Cycle(self.card, "pear", {"speed_percent": 10}, {}, {})
+            completion.assert_called_once_with(self.card.get_tool()["name"])
+        cycle.completion.send.return_value = ("accepted", None)
+        self.card.arm.motion_lock = threading.Lock()
+        self.card.arm.motion_lock.acquire()
+        self.card._active = cycle
+        return cycle
+
+    def cancel_during_motion(self):
+        cycle = self.start_cycle()
+        self.card.safety["max_motion_seconds"] = 300
+        cycle.scale.check_sensor = Mock()
+
+        def interrupt():
+            cycle.sent = True
+            self.card.dispatch("cancel", {})
+            cycle.motion.check_cancel()
+
+        cycle._observe = interrupt
+        self.card._worker(cycle)
+        self.card.arm.command.assert_called_once_with("rm_set_arm_slow_stop")
+        self.assertEqual(self.card._last_job["status"], "cancelled")
+        return cycle.result
+
+    def test_cancel_during_motion(self):
+        with patch.object(weigh._Motion, "settled") as settled:
+            result = self.cancel_during_motion()
+            settled.assert_called_once()
+        self.assertFalse(result["recovery_required"])
+        self.assertFalse(self.card.arm.motion_lock.locked())
+
+    def test_failed_stop_blocks_reset(self):
+        self.card.arm.command.side_effect = RuntimeError("stop failed")
+        result = self.cancel_during_motion()
+        self.assertEqual(result["stop_error"], "stop failed")
+        self.assertTrue(result["recovery_required"])
+        reply = self.card.dispatch("reset", {"confirm": True, "palm_empty": True})
+        self.assertEqual(reply["code"], "recovery_required")
+        self.assertTrue(self.card.arm.motion_lock.locked())
+
+    def test_unconfirmed_final_close(self):
+        cycle = self.start_cycle()
+        cycle.result.update(returned=True, measurement={"valid": True, "mass_g": 70})
+        t = cycle.transfer = Mock()
+        t.gripper.wait_for_position.return_value = False
+        t.progress.side_effect = lambda: {"holding_object_possible": t.holding_object_possible}
+        cycle.run = cycle._close_empty
+        self.card._worker(cycle)
+        reply = self.card.dispatch("read", {"action_id": cycle.action_id})
+        self.assertEqual(reply["code"], "close_unconfirmed")
+        self.assertTrue(reply["recovery_required"])
+        self.assertTrue(self.card.arm.motion_lock.locked())
+        self.assertNotIn("mass_g", reply)
+
+    def test_invalid_target_position(self):
+        for position in ([1.01, 0], [0, -1.01], [0, float("nan")], [0], None):
+            with self.subTest(position=position), self.assertRaises(weigh.MeasurementError) as error:
+                weigh._select([dict(name="pear", position=position, confidence=.9)], "pear")
+            self.assertEqual(error.exception.code, "invalid_target_position")
+        obj = dict(name="pear", position=[-1, 1], confidence=.9)
+        self.assertEqual(weigh._select([obj], "pear"), ([-1, 1], .9))
+
     def test_interrupt(self):
         schema = self.card.get_tool()["inputSchema"]
         self.assertEqual(schema["x-resource"], ["arm"])
@@ -85,7 +149,9 @@ class CardTests(unittest.TestCase):
             self.card.dispatch("reset", args)
             self.assertTrue(lock.locked())
             motion.return_value.settled.side_effect = None
-            self.card.dispatch("reset", args)
+            reply = self.card.dispatch("reset", args)
+            self.assertEqual(reply["state"], "reset")
+            self.assertFalse(self.card._recovery)
             self.assertFalse(lock.locked())
 
     def test_invalid_speed_returns_error(self):
@@ -116,6 +182,7 @@ class CardTests(unittest.TestCase):
                 def transfer(stage, top, **kwargs):
                     events.append(stage)
                     if stage == "pick":
+                        self.assertNotIn("close_wait_s", kwargs)
                         kwargs["on_pick_ready"](None)
                     else:
                         self.assertTrue(kwargs["leave_open"])

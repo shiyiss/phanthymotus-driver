@@ -326,6 +326,15 @@ class ObserveTests(unittest.TestCase):
         self.assertFalse(self.client.motion_lock.locked())
         self.camera.stop.assert_not_called()
 
+    def test_make_observation_uses_photo_identity_without_reading_live_inputs(self):
+        photo = self.snapshot(0, None, lambda: None)
+        self.camera.identity.reset_mock()
+        observation = self.plugin.make_observation(
+            photo, {"observation_id": "test", "config": self.plugin.motion_config()},
+            {"joints": self.joints, "pose": self.pose}, {})
+        self.assertEqual(observation["result"]["input_identity"], photo["input_identity"])
+        self.camera.identity.assert_not_called()
+
     def test_snapshot_owns_input_context_and_public_results_cannot_mutate_it(self):
         photo = self.snapshot(1234, None, lambda: None)
         self.camera.snapshot.side_effect = lambda *args: photo
