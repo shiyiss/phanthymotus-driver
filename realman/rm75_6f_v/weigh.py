@@ -518,13 +518,16 @@ class WeighPlugin:
                           action_id=action_id, status=job["status"], recovery_required=self._recovery,
                           returned=result.get("returned", False), gripper_closed=result.get("gripper_closed", False))
         target = result["object"]
-        name = {"orange": "橘子", "baseball": "棒球"}.get(target.casefold(), target)
-        closed = result.get("gripper_closed") is True
-        summary = f"{name}称重结果为 {result['mass_g']:.1f} 克。机械臂已回程" + ("，夹爪已合上。" if closed else "。")
+        calibrated = result.get("calibrated") is True
+        mass = result["mass_g"]
+        display = f"{mass:.1f}" if calibrated else f"约 {mass:.0f}"
+        summary = f"{target}称重结果为 {display} 克。机械臂已回程，夹爪已合上。"
         return {"state": "weighed", "action_id": action_id, "status": "completed",
                 "mass_g": result["mass_g"], "object": target, "summary": summary,
-                "ok": True, "valid": True, "returned": True,
-                "gripper_closed": closed,
+                "calibrated": calibrated, "scale_source": result.get("scale_source", "default"),
+                "warnings": list(result.get("warnings", [])),
+                "ok": True, "valid": True, "returned": result["returned"],
+                "gripper_closed": result["gripper_closed"],
                 "object_position_verified": result.get("object_position_verified", False)}
 
     def dispatch(self, action, args):
@@ -557,8 +560,12 @@ class WeighPlugin:
                     return self._read_action(args["action_id"])
                 active = self._active
                 last = self._last_job["result"] if self._last_job else {}
-                speed = (active.config["speed_percent"] if active
-                         else _speed(self.pick_place.motion_config(), self.safety))
+                try:
+                    speed = (active.config["speed_percent"] if active
+                             else _speed(self.pick_place.motion_config(), self.safety))
+                except (KeyError, TypeError, ValueError) as exc:
+                    return _error("preflight_failed", str(exc)[:300],
+                                  busy=active is not None, recovery_required=self._recovery)
                 data = {
                     "state": "read" if action == "read" else ("ready" if self._running else "idle"),
                     "side": SIDE, "experimental": True, "busy": active is not None,
@@ -607,9 +614,9 @@ class WeighPlugin:
                     try:
                         self.client.ensure_trajectory_ready()
                         _Motion(self.arm, threading.Event(), 5).settled()
+                        self.arm.motion_lock.release()
                     except Exception as exc:
                         return _error("recovery_required", str(exc)[:200])
-                    self.arm.motion_lock.release()
                     self._recovery = False
                 self._last_job = None
                 return {"state": "reset", "side": SIDE, "moved": False}

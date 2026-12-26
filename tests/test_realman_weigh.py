@@ -88,12 +88,65 @@ class CardTests(unittest.TestCase):
             self.card.dispatch("reset", args)
             self.assertFalse(lock.locked())
 
+    def test_invalid_speed_returns_error(self):
+        self.card.safety["max_speed_percent"] = 101
+        for action in ("read", "info"):
+            self.assertEqual(self.card.dispatch(action, {})["code"], "preflight_failed")
+
+    @patch.object(weigh, "Completion", Mock())
+    def test_cycle(self):
+        self.card.safety["max_motion_seconds"] = 300
+        for pos, load, error in [(500, .7, None), (0, .7, "grip_unconfirmed"),
+                                 (500, 0, "below_resolution")]:
+            with self.subTest(pos=pos, load=load):
+                cycle = weigh._Cycle(self.card, "pear", {"speed_percent": 10, "pick_grip_force": 15}, {}, {})
+                t = cycle.transfer = Mock(targets=[[0, 0]])
+                t.base.return_value = [0, 0, .1]
+                t.progress.return_value = {}
+                t.gripper.state.return_value = {"pos": [pos], "speed": [0]}
+                t.gripper.force.return_value = None
+                events = []
+                cycle._observe = lambda: events.append("observe")
+                cycle.scale.check_sensor = Mock()
+                cycle.cancel.wait = Mock(return_value=False)
+                samples = iter([window(2), window(2 + load, 1), window(2, 2)])
+                cycle.scale.sample = lambda *a, **kw: next(samples)
+                t.check.return_value = {"pose": [0] * 6}
+
+                def transfer(stage, top, **kwargs):
+                    events.append(stage)
+                    if stage == "pick":
+                        kwargs["on_pick_ready"](None)
+                    else:
+                        self.assertTrue(kwargs["leave_open"])
+                    return top
+
+                t.cycle.side_effect = transfer
+                t.set_stage.side_effect = events.append
+                status = cycle.run()
+                self.assertTrue(cycle.result["returned"])
+                self.assertEqual(events[:5], ["observe", "move_to_pick", "pick", "place", "return"])
+                if error:
+                    self.assertEqual(status, "error")
+                    self.assertEqual(cycle.result["code"], error)
+                    self.assertNotIn("mass_g", cycle.result)
+                    t.gripper.move.assert_not_called()
+                else:
+                    self.assertEqual(status, "completed")
+                    self.assertEqual(events[5:], ["close_empty", "finished"])
+                    t.gripper.move.assert_called_once_with(0)
+                    self.assertEqual(cycle.result["mass_g"], 71.4)
+
     def test_read(self):
         result = dict(object="orange", mass_g=70, ok=True, valid=True, returned=True, gripper_closed=True)
         self.card._last_job = dict(action_id="current", status="completed", result=result)
         self.assertEqual(self.card.dispatch("read", {"action_id": "old"})["code"], "unknown_action")
         args = {"action_id": "current"}
-        self.assertEqual(self.card.dispatch("read", args)["mass_g"], 70)
+        result.update(calibrated=False, scale_source="default", warnings=["uncalibrated"])
+        reply = self.card.dispatch("read", args)
+        self.assertEqual(reply["mass_g"], 70)
+        self.assertEqual(reply["warnings"], ["uncalibrated"])
+        self.assertIn("orange称重结果为 约 70 克", reply["summary"])
         for key in ("ok", "valid", "returned", "gripper_closed"):
             with patch.dict(result, {key: False}):
                 self.assertNotIn("mass_g", self.card.dispatch("read", args))

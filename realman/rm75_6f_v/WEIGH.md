@@ -30,6 +30,28 @@ Motus 卡片名为 `weigh`，执行抓取称重的动作也叫 `weigh`。旧的�
 
 回程后只发送一次收爪命令，连续 4 次反馈符合位置、速度和状态要求才确认闭合。若收爪失败，`read(action_id)` 返回错误，不提供播报克数。无参 `read` 仍在 `last_measurement` 保存此次测量供排查，`vision.last.result` 中保留最后一次可用的 `closed_position`、`closed_speed` 和 `closed_dof_state`。若 `recovery_required=true`，停止自动流程并由现场人员处理。
 
+## 实机测试记录
+
+在 Jetson 和睿尔曼 RM75-6F-V 机械臂上测试。通过 PhanthyMotus 画布执行 `weigh` 卡片，目标为橘子（`target=orange`）。
+
+18:59:28，平台收到任务完成通知。18:59:29，`read` 按同一任务编号返回有效称重结果 **68.1 克**，机械臂已回程，夹爪已合上。
+
+PhanthyMotus 活动日志节选（`read` 返回字段）
+
+```json
+{
+  "action_id": "weigh_c2d1b84e3225478c86977587020cd1a8",
+  "state": "weighed",
+  "status": "completed",
+  "object": "orange",
+  "mass_g": 68.1,
+  "ok": true,
+  "valid": true,
+  "returned": true,
+  "gripper_closed": true
+}
+```
+
 ## 参数来源
 
 与天轶 2.0 共用终态的 `state`、`valid`、`mass_g`、`mass_kg` 等结果字段。RM75 为单臂夹爪，`weigh` 是异步运动动作，零点限于本次任务。请用 `read` 的 `vision` 查看视觉与任务状态，`last_measurement` 查看最近的有效结果。
@@ -47,6 +69,10 @@ Motus 卡片名为 `weigh`，执行抓取称重的动作也叫 `weigh`。旧的�
 - `prepare` 的 `force_check` 提供两组静止读数，不保存零点。画布未启用时仍可读取，外层 `inputs_unavailable` 表示视觉尚未就绪。内层 `below_resolution` 表示力差未超过采样波动，`unstable` 表示空载窗口波动较大。
 
 ## 静置与复采
+
+`wait_s` 上限 30 秒是限制找物等待时间的工程估计。回程后最多检查 12 次空爪闭合反馈，相邻检查间隔 0.15 秒，按连续 4 次达标留出反馈波动余量。该上限也是工程估计，不重复发送闭爪指令。
+
+`read(action_id)` 返回 `mass_g`、`calibrated`、`scale_source` 和 `warnings`。未校准时摘要用“约”并取整到克，数值字段保留原读数。
 
 1° 姿态容差、下表的静置时间和采样间隔为工程估计。0.30 N 是复采阈值，实际分辨能力随当轮波动和漂移变化。整轮共用工位的 `max_motion_seconds` 时间预算，避免反馈异常导致无限等待，超时会中断动作并进入停止处理。
 
